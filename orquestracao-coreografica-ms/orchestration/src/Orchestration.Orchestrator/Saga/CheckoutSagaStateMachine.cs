@@ -2,26 +2,6 @@ using Orchestration.Contracts;
 
 namespace Orchestration.Orchestrator.Saga;
 
-public sealed class SagaPolicy
-{
-    /// <summary>Máximo de tentativas de um passo retentável antes de pedir intervenção manual.</summary>
-    public int MaxAttempts { get; set; } = 6;
-
-    /// <summary>Backoff exponencial: BaseDelay * 2^(tentativa-1), limitado a MaxDelay.</summary>
-    public TimeSpan BaseDelay { get; set; } = TimeSpan.FromSeconds(2);
-    public TimeSpan MaxDelay { get; set; } = TimeSpan.FromSeconds(30);
-
-    /// <summary>Sem resposta após esse tempo, o comando pendente é reenviado (os serviços são idempotentes).</summary>
-    public TimeSpan ReplyTimeout { get; set; } = TimeSpan.FromSeconds(30);
-
-    public TimeSpan BackoffFor(int attempt)
-    {
-        var factor = Math.Pow(2, Math.Max(0, attempt - 1));
-        var delay = TimeSpan.FromMilliseconds(BaseDelay.TotalMilliseconds * factor);
-        return delay > MaxDelay ? MaxDelay : delay;
-    }
-}
-
 /// <summary>
 /// Máquina de estados PURA do CheckoutOrchestrator: recebe o estado atual + um estímulo
 /// (resposta de serviço, retry vencido, timeout) e devolve os comandos a enviar.
@@ -221,22 +201,8 @@ public sealed class CheckoutSagaStateMachine(SagaPolicy policy, TimeProvider clo
         return [command];
     }
 
-    private static ISagaMessage BuildCommand(CheckoutSaga s) => s.CurrentStep switch
-    {
-        SagaStep.CreateOrder => new CreateOrder(s.Id, s.OrderId, s.CustomerId, s.Sku, s.Quantity, s.Amount),
-        SagaStep.ReserveStock => new ReserveStock(s.Id, s.OrderId, s.Sku, s.Quantity),
-        SagaStep.ProcessPayment => new ProcessPayment(s.Id, s.OrderId, s.CustomerId, s.Amount, s.CardToken),
-        SagaStep.IssueInvoice => new IssueInvoice(s.Id, s.OrderId, s.CustomerId, s.Sku, s.Quantity, s.Amount, s.StepAttempts),
-        SagaStep.NotifyCustomer when s.Status == SagaStatus.Compensating || (!s.PivotPassed && s.FailureReason is not null) =>
-            new SendNotification(s.Id, s.OrderId, s.CustomerId, s.Email, NotificationKind.OrderCancelled,
-                $"Seu pedido {s.OrderId} foi cancelado: {s.FailureReason}", s.StepAttempts),
-        SagaStep.NotifyCustomer =>
-            new SendNotification(s.Id, s.OrderId, s.CustomerId, s.Email, NotificationKind.OrderConfirmed,
-                $"Pedido {s.OrderId} confirmado! NF {s.InvoiceNumber}", s.StepAttempts),
-        SagaStep.CompensateReleaseStock => new ReleaseStock(s.Id, s.OrderId),
-        SagaStep.CompensateCancelOrder => new CancelOrder(s.Id, s.OrderId, s.FailureReason ?? "compensação"),
-        _ => throw new InvalidOperationException($"Passo {s.CurrentStep} não possui comando"),
-    };
+    private static ISagaMessage BuildCommand(CheckoutSaga saga) =>
+        CheckoutSagaDefinition.Get(saga.CurrentStep).BuildCommand(saga);
 
     private IReadOnlyList<ISagaMessage> Ignore(CheckoutSaga saga, ISagaMessage reply, string why)
     {

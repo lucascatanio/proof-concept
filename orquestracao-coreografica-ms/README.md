@@ -37,7 +37,8 @@ Stack: C# / .NET 10 (LTS), ASP.NET Core Minimal APIs, EF Core 10 + Npgsql, Rabbi
 │   └── SagaPoC.BuildingBlocks/     # infraestrutura genérica (nenhuma regra de negócio):
 │       ├── Messaging/              #   RabbitMQ: publisher com confirms, consumidor com retry/DLQ, redrive da DLQ
 │       ├── Outbox/                 #   Transactional Outbox + Inbox (EF Core), worker de publicação
-│       └── Hosting/                #   defaults, criação de banco, "chaos switch" para simular falhas
+│       ├── Hosting/                #   defaults, connection string, criação de banco, paginação
+│       └── Simulation/             #   "chaos switch" para simular falhas de dependências externas
 ├── orchestration/
 │   ├── src/
 │   │   ├── Orchestration.Contracts/        # comandos e respostas
@@ -59,6 +60,18 @@ Stack: C# / .NET 10 (LTS), ASP.NET Core Minimal APIs, EF Core 10 + Npgsql, Rabbi
 │   └── tests/Choreography.Tests/
 ├── requests/                       # orchestration.http, choreography.http
 └── scripts/                        # demo-orchestration.sh, demo-choreography.sh (bash + curl)
+```
+
+Cada serviço segue a mesma organização interna:
+
+```
+<Servico>/
+├── Domain/          # entidades com comportamento (ex.: Product.Reserve/Release, Order.Cancel) e ports (IPaymentGateway, IEmailSender...)
+├── Application/     # casos de uso de entrada HTTP (quando existem: PlaceOrder, StartCheckout, ResumeSaga)
+├── Handlers/        # um handler por mensagem consumida (Inbox + regra de domínio + Outbox/resposta)
+├── Persistence/     # DbContext e seed
+├── Infrastructure/  # implementações simuladas dos ports (FakeCardGateway, SimulatedEmailSender...)
+└── Program.cs       # composition root: registra dependências e endpoints
 ```
 
 Os dois módulos não compartilham código de domínio. A regra de negócio de cada serviço está duplicada de propósito para que a comparação seja justa. Apenas a infraestrutura técnica (cliente RabbitMQ, Outbox) fica em `shared/`.
@@ -147,11 +160,13 @@ flowchart TB
 
 | Conceito | Arquivo |
 |---|---|
-| Classificação explícita das etapas (`Compensable` / `Pivot` / `Retryable`) | [`Saga/CheckoutSagaDefinition.cs`](orchestration/src/Orchestration.Orchestrator/Saga/CheckoutSagaDefinition.cs) |
+| Classificação explícita das etapas (`Compensable` / `Pivot` / `Retryable` / `Compensation`), ordem, compensações e comando de cada passo (fonte única) | [`Saga/CheckoutSagaDefinition.cs`](orchestration/src/Orchestration.Orchestrator/Saga/CheckoutSagaDefinition.cs) |
 | Máquina de estados (transições, compensação reversa, retry, timeout) | [`Saga/CheckoutSagaStateMachine.cs`](orchestration/src/Orchestration.Orchestrator/Saga/CheckoutSagaStateMachine.cs) |
 | Estado persistido da saga | [`Saga/CheckoutSaga.cs`](orchestration/src/Orchestration.Orchestrator/Saga/CheckoutSaga.cs) |
 | Tratamento atômico de respostas (estado + outbox + inbox num único commit) | [`Messaging/SagaReplyHandler.cs`](orchestration/src/Orchestration.Orchestrator/Messaging/SagaReplyHandler.cs) |
 | Retries agendados e reenvio por timeout (recuperação) | [`Messaging/SagaSchedulerService.cs`](orchestration/src/Orchestration.Orchestrator/Messaging/SagaSchedulerService.cs) |
+| Gravação de uma transição (comandos no Outbox + token de concorrência), usada por todos os pontos que avançam a saga | `SagaDbContext.RecordTransition()` em [`Persistence/SagaDbContext.cs`](orchestration/src/Orchestration.Orchestrator/Persistence/SagaDbContext.cs) |
+| Casos de uso HTTP (iniciar checkout, retomar saga) | [`Application/`](orchestration/src/Orchestration.Orchestrator/Application) e [`Api/CheckoutEndpoints.cs`](orchestration/src/Orchestration.Orchestrator/Api/CheckoutEndpoints.cs) |
 | Garantia "nunca compensar após o pivô" | `FailAndCompensate()` lança exceção se `PivotPassed == true` |
 
 ### Máquina de estados
@@ -727,4 +742,4 @@ Não precisam de Docker: a máquina de estados é pura e os handlers são testad
 | `NETSDK1226: Prune Package data not found ... Microsoft.AspNetCore.App` ao compilar localmente | Distribuições que não instalam o targeting pack do ASP.NET (ex.: Arch: `aspnet-targeting-pack`). O `Directory.Build.props` já define `AllowMissingPrunePackageData=true`. |
 | Porta 5672/15672/55432 em uso | Ajuste o mapeamento `ports:` no `docker-compose.yml`. |
 | Serviço reinicia em loop no início | Normal nos primeiros segundos: ele aguarda RabbitMQ/PostgreSQL (há retry de conexão e `depends_on: service_healthy`). |
-| Rodar um serviço fora do Docker | `docker compose up -d rabbitmq postgres` e depois `dotnet run --project orchestration/src/Orchestration.Orchestrator --urls http://localhost:5100`. Os defaults apontam para `localhost:5672` e `localhost:55432`. |
+| Rodar um serviço fora do Docker | `docker compose up -d rabbitmq postgres` e depois `ConnectionStrings__Database="Host=localhost;Port=55432;Database=orch_saga;Username=saga;Password=saga" RabbitMq__User=saga RabbitMq__Password=saga dotnet run --project orchestration/src/Orchestration.Orchestrator --urls http://localhost:5100`. A connection string é obrigatória (não há default no código); o RabbitMQ aponta para `localhost:5672` por padrão. |

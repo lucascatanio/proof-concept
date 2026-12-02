@@ -1,12 +1,24 @@
 using Choreography.Contracts;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
-using SagaPoC.BuildingBlocks.Hosting;
+using SagaPoC.BuildingBlocks.Messaging;
 using SagaPoC.BuildingBlocks.Outbox;
-using Inventory = Choreography.InventoryService;
-using Invoice = Choreography.InvoiceService;
-using Order = Choreography.OrderService;
-using Payment = Choreography.PaymentService;
+using SagaPoC.BuildingBlocks.Simulation;
+using Inventory = Choreography.InventoryService.Handlers;
+using InventoryDomain = Choreography.InventoryService.Domain;
+using InventoryPersistence = Choreography.InventoryService.Persistence;
+using Invoice = Choreography.InvoiceService.Handlers;
+using InvoiceDomain = Choreography.InvoiceService.Domain;
+using InvoiceInfra = Choreography.InvoiceService.Infrastructure;
+using InvoicePersistence = Choreography.InvoiceService.Persistence;
+using Order = Choreography.OrderService.Handlers;
+using OrderApp = Choreography.OrderService.Application;
+using OrderDomain = Choreography.OrderService.Domain;
+using OrderPersistence = Choreography.OrderService.Persistence;
+using Payment = Choreography.PaymentService.Handlers;
+using PaymentDomain = Choreography.PaymentService.Domain;
+using PaymentInfra = Choreography.PaymentService.Infrastructure;
+using PaymentPersistence = Choreography.PaymentService.Persistence;
 
 namespace Choreography.Tests;
 
@@ -14,14 +26,15 @@ namespace Choreography.Tests;
 public sealed class ChoreographyHandlerTests
 {
     private static readonly TimeProvider Clock = TimeProvider.System;
+    private static readonly PaymentDomain.IPaymentGateway CardGateway = new PaymentInfra.FakeCardGateway(new PaymentInfra.PaymentSimulationOptions());
 
     // ───────────────────────────── OrderService ─────────────────────────────
 
-    private static async Task<(Order.OrderDbContext Db, Order.Order Order)> PlacedOrderAsync()
+    private static async Task<(OrderPersistence.OrderDbContext Db, OrderDomain.Order Order)> PlacedOrderAsync()
     {
-        var db = TestDb.New<Order.OrderDbContext>();
-        var order = await new Order.PlaceOrder(db, Clock).ExecuteAsync(
-            new Order.PlaceOrderRequest("cli-1", "cli@x.com", "PS5", 1, 4499.90m, "tok_visa"), default);
+        var db = TestDb.New<OrderPersistence.OrderDbContext>();
+        var order = await new OrderApp.PlaceOrder(db, Clock).ExecuteAsync(
+            new OrderApp.PlaceOrderRequest("cli-1", "cli@x.com", "PS5", 1, 4499.90m, "tok_visa"), default);
         return (db, order);
     }
 
@@ -30,7 +43,7 @@ public sealed class ChoreographyHandlerTests
     {
         var (db, order) = await PlacedOrderAsync();
 
-        Assert.Equal(Order.OrderStatus.Pending, order.Status);
+        Assert.Equal(OrderDomain.OrderStatus.Pending, order.Status);
         var evt = Assert.Single(db.OutboxOf<OrderCreated>());
         Assert.Equal(order.Id, evt.OrderId);
         Assert.Equal("tok_visa", evt.CardToken);
@@ -46,7 +59,7 @@ public sealed class ChoreographyHandlerTests
         await handler.HandleAsync(new PaymentFailed(order.Id, "Cartão recusado"), TestDb.Ctx(), default);
 
         var saved = await db.Orders.SingleAsync();
-        Assert.Equal(Order.OrderStatus.Cancelled, saved.Status);
+        Assert.Equal(OrderDomain.OrderStatus.Cancelled, saved.Status);
         Assert.Contains("Cartão recusado", saved.CancellationReason);
         Assert.Equal(order.Id, Assert.Single(db.OutboxOf<OrderCancelled>()).OrderId);
     }
@@ -59,7 +72,7 @@ public sealed class ChoreographyHandlerTests
 
         await handler.HandleAsync(new StockOutOfStock(order.Id, "PS5", 1, 0), TestDb.Ctx(), default);
 
-        Assert.Equal(Order.OrderStatus.Cancelled, (await db.Orders.SingleAsync()).Status);
+        Assert.Equal(OrderDomain.OrderStatus.Cancelled, (await db.Orders.SingleAsync()).Status);
         Assert.Single(db.OutboxOf<OrderCancelled>());
     }
 
@@ -70,18 +83,18 @@ public sealed class ChoreographyHandlerTests
 
         await new Order.PaymentApprovedHandler(db, Clock, NullLogger<Order.PaymentApprovedHandler>.Instance)
             .HandleAsync(new PaymentApproved(order.Id, Guid.NewGuid(), "cli-1", "PS5", 1, 4499.90m), TestDb.Ctx(), default);
-        Assert.Equal(Order.OrderStatus.Paid, (await db.Orders.SingleAsync()).Status);
+        Assert.Equal(OrderDomain.OrderStatus.Paid, (await db.Orders.SingleAsync()).Status);
 
         // Um evento de falha "fantasma" após o pivô não pode cancelar um pedido pago.
         await new Order.PaymentFailedHandler(db, Clock, NullLogger<Order.PaymentFailedHandler>.Instance)
             .HandleAsync(new PaymentFailed(order.Id, "atrasado"), TestDb.Ctx(), default);
-        Assert.Equal(Order.OrderStatus.Paid, (await db.Orders.SingleAsync()).Status);
+        Assert.Equal(OrderDomain.OrderStatus.Paid, (await db.Orders.SingleAsync()).Status);
         Assert.Empty(db.OutboxOf<OrderCancelled>());
 
         await new Order.InvoiceIssuedHandler(db, Clock, NullLogger<Order.InvoiceIssuedHandler>.Instance)
             .HandleAsync(new InvoiceIssued(order.Id, "NFSe-1"), TestDb.Ctx(), default);
         var completed = await db.Orders.SingleAsync();
-        Assert.Equal(Order.OrderStatus.Completed, completed.Status);
+        Assert.Equal(OrderDomain.OrderStatus.Completed, completed.Status);
         Assert.Equal("NFSe-1", completed.InvoiceNumber);
     }
 
@@ -101,10 +114,10 @@ public sealed class ChoreographyHandlerTests
 
     // ───────────────────────────── InventoryService ─────────────────────────────
 
-    private static async Task<Inventory.InventoryDbContext> InventoryAsync()
+    private static async Task<InventoryPersistence.InventoryDbContext> InventoryAsync()
     {
-        var db = TestDb.New<Inventory.InventoryDbContext>();
-        await Inventory.InventoryDbContext.SeedAsync(db);
+        var db = TestDb.New<InventoryPersistence.InventoryDbContext>();
+        await InventoryPersistence.InventorySeed.SeedAsync(db);
         return db;
     }
 
@@ -155,7 +168,7 @@ public sealed class ChoreographyHandlerTests
         var ps5 = (await db.Products.FindAsync("PS5"))!;
         Assert.Equal(10, ps5.Available);
         Assert.Equal(0, ps5.Reserved);
-        Assert.Equal(Inventory.ReservationStatus.Released, (await db.Reservations.SingleAsync()).Status);
+        Assert.Equal(InventoryDomain.ReservationStatus.Released, (await db.Reservations.SingleAsync()).Status);
         Assert.Single(db.OutboxOf<StockReleased>());
     }
 
@@ -164,14 +177,14 @@ public sealed class ChoreographyHandlerTests
     [Fact]
     public async Task StockReserved_charges_using_local_projection_and_emits_outcome_via_outbox()
     {
-        var db = TestDb.New<Payment.PaymentDbContext>();
+        var db = TestDb.New<PaymentPersistence.PaymentDbContext>();
         var created = NewOrderCreated() with { CardToken = "tok_declined" };
         await new Payment.OrderCreatedHandler(db).HandleAsync(created, TestDb.Ctx(), default);
 
-        var handler = new Payment.StockReservedHandler(db, Clock, new Payment.PaymentSimulationOptions(), NullLogger<Payment.StockReservedHandler>.Instance);
+        var handler = new Payment.StockReservedHandler(db, CardGateway, Clock, NullLogger<Payment.StockReservedHandler>.Instance);
         await handler.HandleAsync(new StockReserved(created.OrderId, Guid.NewGuid(), "PS5", 2), TestDb.Ctx(), default);
 
-        Assert.Equal(Payment.PaymentStatus.Declined, (await db.Payments.SingleAsync()).Status);
+        Assert.Equal(PaymentDomain.PaymentStatus.Declined, (await db.Payments.SingleAsync()).Status);
         Assert.Single(db.OutboxOf<PaymentFailed>());
         Assert.Empty(db.OutboxOf<PaymentApproved>());
     }
@@ -179,10 +192,10 @@ public sealed class ChoreographyHandlerTests
     [Fact]
     public async Task StockReserved_before_projection_fails_so_broker_retries_later()
     {
-        var db = TestDb.New<Payment.PaymentDbContext>();
-        var handler = new Payment.StockReservedHandler(db, Clock, new Payment.PaymentSimulationOptions(), NullLogger<Payment.StockReservedHandler>.Instance);
+        var db = TestDb.New<PaymentPersistence.PaymentDbContext>();
+        var handler = new Payment.StockReservedHandler(db, CardGateway, Clock, NullLogger<Payment.StockReservedHandler>.Instance);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<ProjectionNotReadyException>(() =>
             handler.HandleAsync(new StockReserved(Guid.NewGuid(), Guid.NewGuid(), "PS5", 1), TestDb.Ctx(), default));
         Assert.Empty(await db.Payments.ToListAsync());
     }
@@ -195,26 +208,26 @@ public sealed class ChoreographyHandlerTests
         var dbName = Guid.NewGuid().ToString();
         var chaos = new ChaosSwitch("prefeitura");
         chaos.Configure(failNext: 2, outage: false);
-        var gateway = new Invoice.PrefeituraGateway(chaos, Clock);
+        var gateway = new InvoiceInfra.SimulatedMunicipalInvoiceGateway(chaos, Clock);
         var evt = new PaymentApproved(Guid.NewGuid(), Guid.NewGuid(), "cli-1", "PS5", 1, 4499.90m);
         var messageId = Guid.NewGuid();
 
         // Tentativas 0 e 1 falham (cada entrega usa um DbContext novo, como no consumidor real)
         for (var retry = 0; retry < 2; retry++)
         {
-            var attemptDb = TestDb.New<Invoice.InvoiceDbContext>(dbName);
+            var attemptDb = TestDb.New<InvoicePersistence.InvoiceDbContext>(dbName);
             var h = new Invoice.PaymentApprovedHandler(attemptDb, gateway, Clock, NullLogger<Invoice.PaymentApprovedHandler>.Instance);
-            await Assert.ThrowsAsync<Invoice.PrefeituraIndisponivelException>(() =>
+            await Assert.ThrowsAsync<InvoiceDomain.MunicipalInvoiceUnavailableException>(() =>
                 h.HandleAsync(evt, TestDb.Ctx(nameof(PaymentApproved), messageId, retry), default));
         }
 
         // Nada foi gravado (nem o Inbox), então a reentrega será processada
-        var check = TestDb.New<Invoice.InvoiceDbContext>(dbName);
+        var check = TestDb.New<InvoicePersistence.InvoiceDbContext>(dbName);
         Assert.Empty(await check.InboxMessages.ToListAsync());
         Assert.Empty(await check.OutboxMessages.ToListAsync());
 
         // 3ª entrega: prefeitura voltou
-        var db = TestDb.New<Invoice.InvoiceDbContext>(dbName);
+        var db = TestDb.New<InvoicePersistence.InvoiceDbContext>(dbName);
         await new Invoice.PaymentApprovedHandler(db, gateway, Clock, NullLogger<Invoice.PaymentApprovedHandler>.Instance)
             .HandleAsync(evt, TestDb.Ctx(nameof(PaymentApproved), messageId, 2), default);
 
@@ -232,7 +245,7 @@ public sealed class ChoreographyHandlerTests
     {
         var (db, order) = await PlacedOrderAsync();
         var publisher = new FakePublisher();
-        var processor = new OutboxProcessor<Order.OrderDbContext>(db, publisher, Clock, NullLogger<OutboxProcessor<Order.OrderDbContext>>.Instance);
+        var processor = new OutboxProcessor<OrderPersistence.OrderDbContext>(db, publisher, Clock, NullLogger<OutboxProcessor<OrderPersistence.OrderDbContext>>.Instance);
 
         Assert.Equal(1, await processor.ProcessBatchAsync(50, default));
 
@@ -252,7 +265,7 @@ public sealed class ChoreographyHandlerTests
     {
         var (db, _) = await PlacedOrderAsync();
         var publisher = new FakePublisher { Fail = true };
-        var processor = new OutboxProcessor<Order.OrderDbContext>(db, publisher, Clock, NullLogger<OutboxProcessor<Order.OrderDbContext>>.Instance);
+        var processor = new OutboxProcessor<OrderPersistence.OrderDbContext>(db, publisher, Clock, NullLogger<OutboxProcessor<OrderPersistence.OrderDbContext>>.Instance);
 
         Assert.Equal(0, await processor.ProcessBatchAsync(50, default));
         var row = await db.OutboxMessages.SingleAsync();

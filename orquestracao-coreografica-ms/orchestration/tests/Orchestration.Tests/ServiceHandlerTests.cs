@@ -2,11 +2,17 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Orchestration.Contracts;
-using Orchestration.InventoryService;
-using Orchestration.InvoiceService;
-using Orchestration.PaymentService;
-using SagaPoC.BuildingBlocks.Hosting;
+using Orchestration.InventoryService.Handlers;
+using Orchestration.InventoryService.Persistence;
+using Orchestration.InvoiceService.Handlers;
+using Orchestration.InvoiceService.Infrastructure;
+using Orchestration.InvoiceService.Persistence;
+using Orchestration.PaymentService.Domain;
+using Orchestration.PaymentService.Handlers;
+using Orchestration.PaymentService.Infrastructure;
+using Orchestration.PaymentService.Persistence;
 using SagaPoC.BuildingBlocks.Messaging;
+using SagaPoC.BuildingBlocks.Simulation;
 
 namespace Orchestration.Tests;
 
@@ -27,6 +33,7 @@ internal sealed class FakePublisher : IMessagePublisher
 public sealed class ServiceHandlerTests
 {
     private static readonly MessageContext Ctx = new(Guid.NewGuid(), Guid.NewGuid(), "test", 0);
+    private static readonly IPaymentGateway CardGateway = new FakeCardGateway(new PaymentSimulationOptions());
 
     private static TDb NewDb<TDb>() where TDb : DbContext =>
         (TDb)Activator.CreateInstance(typeof(TDb),
@@ -37,7 +44,7 @@ public sealed class ServiceHandlerTests
     {
         var db = NewDb<PaymentDbContext>();
         var publisher = new FakePublisher();
-        var handler = new ProcessPaymentHandler(db, publisher, TimeProvider.System, new PaymentSimulationOptions(), NullLogger<ProcessPaymentHandler>.Instance);
+        var handler = new ProcessPaymentHandler(db, publisher, CardGateway, TimeProvider.System, NullLogger<ProcessPaymentHandler>.Instance);
         var cmd = new ProcessPayment(Guid.NewGuid(), Guid.NewGuid(), "cli", 4499.90m, "tok_visa");
 
         await handler.HandleAsync(cmd, Ctx, default);
@@ -55,7 +62,7 @@ public sealed class ServiceHandlerTests
     {
         var db = NewDb<PaymentDbContext>();
         var publisher = new FakePublisher();
-        var handler = new ProcessPaymentHandler(db, publisher, TimeProvider.System, new PaymentSimulationOptions(), NullLogger<ProcessPaymentHandler>.Instance);
+        var handler = new ProcessPaymentHandler(db, publisher, CardGateway, TimeProvider.System, NullLogger<ProcessPaymentHandler>.Instance);
 
         await handler.HandleAsync(new ProcessPayment(Guid.NewGuid(), Guid.NewGuid(), "cli", 100m, token), Ctx, default);
 
@@ -67,7 +74,7 @@ public sealed class ServiceHandlerTests
     public async Task Release_stock_compensation_restores_units_and_is_idempotent()
     {
         var db = NewDb<InventoryDbContext>();
-        await InventoryDbContext.SeedAsync(db);
+        await InventorySeed.SeedAsync(db);
         var publisher = new FakePublisher();
         var reserve = new ReserveStockHandler(db, publisher, TimeProvider.System, NullLogger<ReserveStockHandler>.Instance);
         var release = new ReleaseStockHandler(db, publisher, TimeProvider.System, NullLogger<ReleaseStockHandler>.Instance);
@@ -90,13 +97,13 @@ public sealed class ServiceHandlerTests
     public async Task Out_of_stock_is_recorded_so_resends_give_the_same_answer()
     {
         var db = NewDb<InventoryDbContext>();
-        await InventoryDbContext.SeedAsync(db);
+        await InventorySeed.SeedAsync(db);
         var publisher = new FakePublisher();
         var reserve = new ReserveStockHandler(db, publisher, TimeProvider.System, NullLogger<ReserveStockHandler>.Instance);
         var cmd = new ReserveStock(Guid.NewGuid(), Guid.NewGuid(), "SWITCH-2", 1);
 
         await reserve.HandleAsync(cmd, Ctx, default);
-        (await db.Products.FindAsync("SWITCH-2"))!.Available = 50; // estoque chega depois
+        (await db.Products.FindAsync("SWITCH-2"))!.Restock(50); // estoque chega depois
         await db.SaveChangesAsync();
         await reserve.HandleAsync(cmd, Ctx, default);
 
@@ -111,7 +118,7 @@ public sealed class ServiceHandlerTests
         var chaos = new ChaosSwitch("prefeitura");
         chaos.Configure(failNext: 2, outage: false);
         var publisher = new FakePublisher();
-        var handler = new IssueInvoiceHandler(db, new PrefeituraGateway(chaos, TimeProvider.System), publisher, TimeProvider.System, NullLogger<IssueInvoiceHandler>.Instance);
+        var handler = new IssueInvoiceHandler(db, new SimulatedMunicipalInvoiceGateway(chaos, TimeProvider.System), publisher, TimeProvider.System, NullLogger<IssueInvoiceHandler>.Instance);
         var sagaId = Guid.NewGuid();
         var orderId = Guid.NewGuid();
 

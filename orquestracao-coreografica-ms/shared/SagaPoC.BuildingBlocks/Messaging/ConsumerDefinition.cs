@@ -15,8 +15,8 @@ public sealed class ConsumerDefinition
     public TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(3);
     public ushort Prefetch { get; set; } = 1;
 
-    public string RetryQueue => $"{Queue}.retry";
-    public string DeadLetterQueue => $"{Queue}.dlq";
+    public string RetryQueue => QueueNames.Retry(Queue);
+    public string DeadLetterQueue => QueueNames.DeadLetter(Queue);
 
     internal List<(string Exchange, string RoutingKey)> Bindings { get; } = [];
     internal List<Type> HandlerTypes { get; } = [];

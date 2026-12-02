@@ -48,12 +48,3 @@ public sealed class CheckoutSaga
 
     public bool IsTerminal => Status is SagaStatus.Completed or SagaStatus.Compensated or SagaStatus.RequiresManualIntervention;
 }
-
-public sealed class SagaLogEntry
-{
-    public long Id { get; set; }
-    public Guid SagaId { get; set; }
-    public DateTime At { get; set; }
-    public string Step { get; set; } = "";
-    public string Message { get; set; } = "";
-}

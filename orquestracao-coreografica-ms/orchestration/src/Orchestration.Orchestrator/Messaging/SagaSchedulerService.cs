@@ -1,8 +1,6 @@
 using Microsoft.EntityFrameworkCore;
-using Orchestration.Contracts;
 using Orchestration.Orchestrator.Persistence;
 using Orchestration.Orchestrator.Saga;
-using SagaPoC.BuildingBlocks.Outbox;
 
 namespace Orchestration.Orchestrator.Messaging;
 
@@ -18,9 +16,12 @@ public sealed class SagaSchedulerService(
     TimeProvider clock,
     ILogger<SagaSchedulerService> logger) : BackgroundService
 {
+    private const int BatchSize = 50;
+    private static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(1);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        using var timer = new PeriodicTimer(TickInterval);
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
             try
@@ -50,7 +51,7 @@ public sealed class SagaSchedulerService(
                             (s.AwaitingReplySince != null && s.AwaitingReplySince <= timeoutLimit))
                 .OrderBy(s => s.UpdatedAt)
                 .Select(s => s.Id)
-                .Take(50)
+                .Take(BatchSize)
                 .ToListAsync(ct);
         }
 
@@ -68,9 +69,7 @@ public sealed class SagaSchedulerService(
         var commands = saga.NextRetryAt is not null ? machine.OnRetryDue(saga) : machine.OnTimeout(saga);
         if (commands.Count == 0) return;
 
-        foreach (var command in commands)
-            db.AddToOutbox(Exchanges.Commands, command, saga.Id);
-        saga.Version++;
+        db.RecordTransition(saga, commands);
 
         try
         {

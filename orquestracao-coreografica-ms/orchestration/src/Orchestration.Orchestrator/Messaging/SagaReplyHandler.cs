@@ -19,11 +19,11 @@ public sealed class SagaReplyHandler<TReply>(
     ILogger<SagaReplyHandler<TReply>> logger) : IMessageHandler<TReply>
     where TReply : ISagaMessage
 {
-    private const string Consumer = "checkout-orchestrator";
+    private const string InboxConsumer = "checkout-orchestrator";
 
     public async Task HandleAsync(TReply reply, MessageContext context, CancellationToken ct)
     {
-        if (!await db.TryAcceptInboxAsync(context, Consumer, ct))
+        if (!await db.TryAcceptInboxAsync(context, InboxConsumer, ct))
         {
             logger.LogInformation("Resposta duplicada {Type} ({MessageId}) ignorada", context.Type, context.MessageId);
             return;
@@ -39,10 +39,7 @@ public sealed class SagaReplyHandler<TReply>(
 
         var before = (saga.Status, saga.CurrentStep);
         var commands = machine.Handle(saga, reply);
-        foreach (var command in commands)
-            db.AddToOutbox(Exchanges.Commands, command, saga.Id);
-
-        saga.Version++;
+        db.RecordTransition(saga, commands);
         await db.SaveChangesAsync(ct); // DbUpdateConcurrencyException => retry pelo consumidor
 
         logger.LogInformation("Saga {SagaId}: {Reply} | {Before} -> {Status}/{Step} | comandos: [{Commands}]",

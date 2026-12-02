@@ -16,19 +16,23 @@ public static class DeadLetterReplay
     {
         var conn = await connection.GetAsync(ct);
         await using var channel = await conn.CreateChannelAsync(cancellationToken: ct);
-        var dlq = $"{queue}.dlq";
         var moved = 0;
 
-        while (await channel.BasicGetAsync(dlq, autoAck: false, ct) is { } result)
+        while (await channel.BasicGetAsync(QueueNames.DeadLetter(queue), autoAck: false, ct) is { } result)
         {
             var props = result.BasicProperties;
-            var headers = props.Headers is null ? new Dictionary<string, object?>() : new Dictionary<string, object?>(props.Headers);
-            headers["x-retry-count"] = 0;
-            await publisher.PublishAsync(new OutgoingMessage("", queue,
-                Guid.TryParse(props.MessageId, out var mid) ? mid : Guid.NewGuid(),
-                props.Type ?? "",
-                Guid.TryParse(props.CorrelationId, out var cid) ? cid : Guid.Empty,
-                result.Body.ToArray(), headers), ct);
+            var headers = MessageHeaders.CopyOf(props.Headers);
+            headers[MessageHeaders.RetryCount] = 0;
+
+            // Exchange default ("") + routing key = nome da fila => entrega direta na fila principal
+            await publisher.PublishAsync(new OutgoingMessage(
+                Exchange: "",
+                RoutingKey: queue,
+                MessageId: MessageHeaders.ParseGuidOrNew(props.MessageId),
+                Type: props.Type ?? "",
+                CorrelationId: MessageHeaders.ParseGuidOrEmpty(props.CorrelationId),
+                Body: result.Body.ToArray(),
+                Headers: headers), ct);
             await channel.BasicAckAsync(result.DeliveryTag, false, ct);
             moved++;
         }

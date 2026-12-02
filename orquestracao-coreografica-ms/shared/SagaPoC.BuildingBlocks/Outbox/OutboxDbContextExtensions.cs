@@ -10,15 +10,17 @@ public static class OutboxDbContextExtensions
     /// Adiciona a mensagem ao Outbox. NÃO publica nada: ela só será persistida quando o chamador
     /// executar <c>SaveChangesAsync</c> — junto (atomicamente) com as demais alterações de negócio.
     /// </summary>
-    public static OutboxMessage AddToOutbox(this IHasOutbox db, string exchange, object message, Guid correlationId, DateTime? now = null)
+    public static OutboxMessage AddToOutbox<TMessage>(this IHasOutbox db, string exchange, TMessage message, Guid correlationId, DateTime? now = null)
+        where TMessage : class
     {
+        var runtimeType = message.GetType(); // serializa o tipo concreto, mesmo quando TMessage é uma interface
         var entry = new OutboxMessage
         {
             Id = Guid.NewGuid(),
             Exchange = exchange,
-            Type = MessageTypes.NameOf(message.GetType()),
+            Type = MessageTypes.NameOf(runtimeType),
             CorrelationId = correlationId,
-            Payload = JsonSerializer.Serialize(message, message.GetType(), Json.Options),
+            Payload = JsonSerializer.Serialize(message, runtimeType, Json.Options),
             OccurredAt = now ?? DateTime.UtcNow,
         };
         db.OutboxMessages.Add(entry);
