@@ -1,0 +1,108 @@
+### ═══════════════ Módulo A: SAGA ORQUESTRADA ═══════════════
+# Funciona com REST Client (VS Code), JetBrains HTTP Client e Rider.
+@orchestrator = http://localhost:5100
+@order = http://localhost:5101
+@inventory = http://localhost:5102
+@payment = http://localhost:5103
+@invoice = http://localhost:5104
+@notification = http://localhost:5105
+
+### Classificação explícita das etapas (Compensable / Pivot / Retryable)
+GET {{orchestrator}}/saga-definition
+
+### Estoque inicial (PS5=10, XBOX-SX=5, SWITCH-2=0)
+GET {{inventory}}/stock
+
+
+### ─────────── (1) COMPRA COM SUCESSO ───────────
+# @name sucesso
+POST {{orchestrator}}/checkout
+Content-Type: application/json
+
+{ "customerId": "cliente-42", "email": "cliente42@example.com", "sku": "PS5", "quantity": 1, "amount": 4499.90, "cardToken": "tok_visa" }
+
+### Acompanhe a saga (status + timeline centralizada)
+GET {{orchestrator}}/sagas/{{sucesso.response.body.sagaId}}
+
+
+### ─────────── (2) FALHA NO PAGAMENTO => COMPENSAÇÃO ───────────
+# tok_declined => cartão recusado (também: tok_insufficient_funds, ou amount > 20000)
+# @name falhaPagamento
+POST {{orchestrator}}/checkout
+Content-Type: application/json
+
+{ "customerId": "cliente-42", "email": "cliente42@example.com", "sku": "PS5", "quantity": 2, "amount": 8999.80, "cardToken": "tok_declined" }
+
+### Timeline: ReleaseStock -> CancelOrder (ordem reversa) -> notificação de cancelamento
+GET {{orchestrator}}/sagas/{{falhaPagamento.response.body.sagaId}}
+
+### Reserva deve estar "Released" e o estoque reposto
+GET {{inventory}}/reservations/{{falhaPagamento.response.body.orderId}}
+
+### Pedido deve estar "Cancelled"
+GET {{order}}/orders/{{falhaPagamento.response.body.orderId}}
+
+
+### ─────────── (2b) SEM ESTOQUE => compensa só o pedido ───────────
+POST {{orchestrator}}/checkout
+Content-Type: application/json
+
+{ "customerId": "cliente-42", "email": "cliente42@example.com", "sku": "SWITCH-2", "quantity": 1, "amount": 2999.00, "cardToken": "tok_visa" }
+
+
+### ─────────── (3) FALHA NA NF APÓS PAGAMENTO APROVADO => RETRY ───────────
+# Passo 1: a prefeitura vai falhar nas próximas 3 chamadas
+POST {{invoice}}/chaos/prefeitura
+Content-Type: application/json
+
+{ "failNext": 3 }
+
+### Passo 2: checkout normal
+# @name falhaNf
+POST {{orchestrator}}/checkout
+Content-Type: application/json
+
+{ "customerId": "cliente-42", "email": "cliente42@example.com", "sku": "PS5", "quantity": 1, "amount": 4499.90, "cardToken": "tok_visa" }
+
+### Passo 3: timeline mostra retries com backoff exponencial (2s, 4s, 8s...) e NENHUMA compensação
+GET {{orchestrator}}/sagas/{{falhaNf.response.body.sagaId}}
+
+### Tentativas registradas no InvoiceService
+GET {{invoice}}/invoices/{{falhaNf.response.body.orderId}}
+
+### Pagamento continua Approved
+GET {{payment}}/payments/{{falhaNf.response.body.orderId}}
+
+
+### ─────────── (3b) PREFEITURA FORA DO AR => intervenção manual ───────────
+POST {{invoice}}/chaos/prefeitura
+Content-Type: application/json
+
+{ "outage": true }
+
+### (faça um checkout e aguarde ~1 min: status = RequiresManualIntervention, pagamento mantido)
+
+### Prefeitura volta
+DELETE {{invoice}}/chaos/prefeitura
+
+### Operador retoma a saga (substitua o id)
+POST {{orchestrator}}/sagas/00000000-0000-0000-0000-000000000000/resume
+
+
+### ─────────── Inspeção ───────────
+GET {{orchestrator}}/sagas
+
+###
+GET {{order}}/orders
+
+###
+GET {{payment}}/payments
+
+###
+GET {{notification}}/notifications
+
+### Falha temporária no provedor de e-mail (NotifyCustomer também é retentável)
+POST {{notification}}/chaos/email
+Content-Type: application/json
+
+{ "failNext": 2 }

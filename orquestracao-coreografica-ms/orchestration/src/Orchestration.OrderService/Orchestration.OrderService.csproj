@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <ItemGroup>
+    <ProjectReference Include="../../../shared/SagaPoC.BuildingBlocks/SagaPoC.BuildingBlocks.csproj" />
+    <ProjectReference Include="../Orchestration.Contracts/Orchestration.Contracts.csproj" />
+  </ItemGroup>
+</Project>

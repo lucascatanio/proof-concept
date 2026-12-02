@@ -1,0 +1,92 @@
+### ═══════════════ Módulo B: SAGA COREOGRAFADA ═══════════════
+@order = http://localhost:5201
+@inventory = http://localhost:5202
+@payment = http://localhost:5203
+@invoice = http://localhost:5204
+@notification = http://localhost:5205
+
+### Estoque inicial
+GET {{inventory}}/stock
+
+
+### ─────────── (1) COMPRA COM SUCESSO ───────────
+# A entrada é o próprio OrderService (não existe orquestrador).
+# @name sucesso
+POST {{order}}/orders
+Content-Type: application/json
+
+{ "customerId": "cliente-42", "email": "cliente42@example.com", "sku": "PS5", "quantity": 1, "amount": 4499.90, "cardToken": "tok_visa" }
+
+### Pending -> Paid -> Completed
+GET {{order}}/orders/{{sucesso.response.body.orderId}}
+
+### Outbox do OrderService: OrderCreated gravado na mesma transação do pedido
+GET {{order}}/outbox
+
+### Outbox do InventoryService: StockReserved
+GET {{inventory}}/outbox
+
+
+### ─────────── (2) FALHA NO PAGAMENTO => COMPENSAÇÃO ───────────
+# @name falhaPagamento
+POST {{order}}/orders
+Content-Type: application/json
+
+{ "customerId": "cliente-42", "email": "cliente42@example.com", "sku": "PS5", "quantity": 2, "amount": 8999.80, "cardToken": "tok_declined" }
+
+### Pedido "Cancelled" (OrderService reagiu a PaymentFailed)
+GET {{order}}/orders/{{falhaPagamento.response.body.orderId}}
+
+### Reserva "Released" (InventoryService reagiu a PaymentFailed em paralelo, sem ordem garantida)
+GET {{inventory}}/reservations/{{falhaPagamento.response.body.orderId}}
+
+### Pagamento "Declined"
+GET {{payment}}/payments/{{falhaPagamento.response.body.orderId}}
+
+### Notificação de cancelamento (reagiu a OrderCancelled)
+GET {{notification}}/notifications?orderId={{falhaPagamento.response.body.orderId}}
+
+
+### ─────────── (2b) SEM ESTOQUE ───────────
+POST {{order}}/orders
+Content-Type: application/json
+
+{ "customerId": "cliente-42", "email": "cliente42@example.com", "sku": "SWITCH-2", "quantity": 1, "amount": 2999.00, "cardToken": "tok_visa" }
+
+
+### ─────────── (3) FALHA NA NF APÓS PAGAMENTO APROVADO => RETRY ───────────
+POST {{invoice}}/chaos/prefeitura
+Content-Type: application/json
+
+{ "failNext": 3 }
+
+###
+# @name falhaNf
+POST {{order}}/orders
+Content-Type: application/json
+
+{ "customerId": "cliente-42", "email": "cliente42@example.com", "sku": "PS5", "quantity": 1, "amount": 4499.90, "cardToken": "tok_visa" }
+
+### Fica "Paid" enquanto a NF é re-tentada (fila chor.invoice-service.retry, 3s) e depois "Completed"
+GET {{order}}/orders/{{falhaNf.response.body.orderId}}
+
+### failedAttemptsBeforeSuccess = 3
+GET {{invoice}}/invoices/{{falhaNf.response.body.orderId}}
+
+### Pagamento continua Approved
+GET {{payment}}/payments/{{falhaNf.response.body.orderId}}
+
+
+### ─────────── (3b) PREFEITURA FORA DO AR => DLQ (parking lot) ───────────
+POST {{invoice}}/chaos/prefeitura
+Content-Type: application/json
+
+{ "outage": true }
+
+### (faça um pedido e aguarde ~30s: a mensagem vai para chor.invoice-service.dlq, visível em http://localhost:15672)
+
+### Prefeitura volta
+DELETE {{invoice}}/chaos/prefeitura
+
+### Redrive: devolve as mensagens da DLQ para a fila principal
+POST {{invoice}}/dlq/replay

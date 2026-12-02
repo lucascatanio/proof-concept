@@ -1,0 +1,178 @@
+# Uso:
+#   docker compose --profile orchestration up -d --build     # só o módulo A (orquestração)
+#   docker compose --profile choreography  up -d --build     # só o módulo B (coreografia)
+#   docker compose --profile all           up -d --build     # os dois lado a lado
+#   docker compose --profile all down -v                     # derruba tudo e apaga os bancos
+name: saga-poc
+
+# Todos os serviços usam a MESMA imagem; apenas um serviço por perfil a constrói
+# (orch-orchestrator / chor-order), os demais reaproveitam.
+x-build: &build
+  context: .
+  dockerfile: Dockerfile
+
+x-app: &app
+  image: saga-poc/services:latest
+  pull_policy: never
+  restart: unless-stopped
+  depends_on:
+    rabbitmq:
+      condition: service_healthy
+    postgres:
+      condition: service_healthy
+
+x-env: &env
+  RabbitMq__Host: rabbitmq
+  RabbitMq__User: saga
+  RabbitMq__Password: saga
+  TZ: America/Sao_Paulo
+
+services:
+  # ═══════════════════════════════ Infraestrutura ═══════════════════════════════
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: saga
+      RABBITMQ_DEFAULT_PASS: saga
+    ports:
+      - "5672:5672"
+      - "15672:15672"   # UI: http://localhost:15672 (saga/saga)
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # Um servidor PostgreSQL com UM BANCO POR MICROSSERVIÇO (cada serviço só conhece a própria connection string).
+  # Bancos: orch_saga, orch_order, orch_inventory, orch_payment, orch_invoice, orch_notification,
+  #         chor_order, chor_inventory, chor_payment, chor_invoice, chor_notification
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: saga
+      POSTGRES_PASSWORD: saga
+      POSTGRES_DB: postgres
+    ports:
+      - "55432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U saga"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # ═══════════════════════════ Módulo A: ORQUESTRAÇÃO ═══════════════════════════
+  orch-orchestrator:
+    <<: *app
+    build: *build
+    profiles: [orchestration, all]
+    command: ["dotnet", "/app/Orchestration.Orchestrator/Orchestration.Orchestrator.dll"]
+    environment:
+      <<: *env
+      ConnectionStrings__Database: Host=postgres;Database=orch_saga;Username=saga;Password=saga
+      Saga__MaxAttempts: "6"
+      Saga__BaseDelay: "00:00:02"
+      Saga__MaxDelay: "00:00:30"
+      Saga__ReplyTimeout: "00:00:20"
+    ports: ["5100:8080"]
+
+  orch-order:
+    <<: *app
+    profiles: [orchestration, all]
+    command: ["dotnet", "/app/Orchestration.OrderService/Orchestration.OrderService.dll"]
+    environment:
+      <<: *env
+      ConnectionStrings__Database: Host=postgres;Database=orch_order;Username=saga;Password=saga
+    ports: ["5101:8080"]
+
+  orch-inventory:
+    <<: *app
+    profiles: [orchestration, all]
+    command: ["dotnet", "/app/Orchestration.InventoryService/Orchestration.InventoryService.dll"]
+    environment:
+      <<: *env
+      ConnectionStrings__Database: Host=postgres;Database=orch_inventory;Username=saga;Password=saga
+    ports: ["5102:8080"]
+
+  orch-payment:
+    <<: *app
+    profiles: [orchestration, all]
+    command: ["dotnet", "/app/Orchestration.PaymentService/Orchestration.PaymentService.dll"]
+    environment:
+      <<: *env
+      ConnectionStrings__Database: Host=postgres;Database=orch_payment;Username=saga;Password=saga
+      Simulation__ProcessingDelayMs: "1500"   # latência da "adquirente" (dá tempo de derrubar o orquestrador)
+    ports: ["5103:8080"]
+
+  orch-invoice:
+    <<: *app
+    profiles: [orchestration, all]
+    command: ["dotnet", "/app/Orchestration.InvoiceService/Orchestration.InvoiceService.dll"]
+    environment:
+      <<: *env
+      ConnectionStrings__Database: Host=postgres;Database=orch_invoice;Username=saga;Password=saga
+    ports: ["5104:8080"]
+
+  orch-notification:
+    <<: *app
+    profiles: [orchestration, all]
+    command: ["dotnet", "/app/Orchestration.NotificationService/Orchestration.NotificationService.dll"]
+    environment:
+      <<: *env
+      ConnectionStrings__Database: Host=postgres;Database=orch_notification;Username=saga;Password=saga
+    ports: ["5105:8080"]
+
+  # ═══════════════════════════ Módulo B: COREOGRAFIA ═══════════════════════════
+  chor-order:
+    <<: *app
+    build: *build
+    profiles: [choreography, all]
+    command: ["dotnet", "/app/Choreography.OrderService/Choreography.OrderService.dll"]
+    environment:
+      <<: *env
+      ConnectionStrings__Database: Host=postgres;Database=chor_order;Username=saga;Password=saga
+    ports: ["5201:8080"]
+
+  chor-inventory:
+    <<: *app
+    profiles: [choreography, all]
+    command: ["dotnet", "/app/Choreography.InventoryService/Choreography.InventoryService.dll"]
+    environment:
+      <<: *env
+      ConnectionStrings__Database: Host=postgres;Database=chor_inventory;Username=saga;Password=saga
+    ports: ["5202:8080"]
+
+  chor-payment:
+    <<: *app
+    profiles: [choreography, all]
+    command: ["dotnet", "/app/Choreography.PaymentService/Choreography.PaymentService.dll"]
+    environment:
+      <<: *env
+      ConnectionStrings__Database: Host=postgres;Database=chor_payment;Username=saga;Password=saga
+      Simulation__ProcessingDelayMs: "1500"
+    ports: ["5203:8080"]
+
+  chor-invoice:
+    <<: *app
+    profiles: [choreography, all]
+    command: ["dotnet", "/app/Choreography.InvoiceService/Choreography.InvoiceService.dll"]
+    environment:
+      <<: *env
+      ConnectionStrings__Database: Host=postgres;Database=chor_invoice;Username=saga;Password=saga
+      Retry__MaxRetries: "8"
+      Retry__DelaySeconds: "3"
+    ports: ["5204:8080"]
+
+  chor-notification:
+    <<: *app
+    profiles: [choreography, all]
+    command: ["dotnet", "/app/Choreography.NotificationService/Choreography.NotificationService.dll"]
+    environment:
+      <<: *env
+      ConnectionStrings__Database: Host=postgres;Database=chor_notification;Username=saga;Password=saga
+    ports: ["5205:8080"]
+
+volumes:
+  pgdata:

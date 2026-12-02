@@ -1,0 +1,29 @@
+<Solution>
+  <Folder Name="/choreography/" />
+  <Folder Name="/choreography/src/">
+    <Project Path="choreography/src/Choreography.Contracts/Choreography.Contracts.csproj" />
+    <Project Path="choreography/src/Choreography.InventoryService/Choreography.InventoryService.csproj" />
+    <Project Path="choreography/src/Choreography.InvoiceService/Choreography.InvoiceService.csproj" />
+    <Project Path="choreography/src/Choreography.NotificationService/Choreography.NotificationService.csproj" />
+    <Project Path="choreography/src/Choreography.OrderService/Choreography.OrderService.csproj" />
+    <Project Path="choreography/src/Choreography.PaymentService/Choreography.PaymentService.csproj" />
+  </Folder>
+  <Folder Name="/choreography/tests/">
+    <Project Path="choreography/tests/Choreography.Tests/Choreography.Tests.csproj" />
+  </Folder>
+  <Folder Name="/orchestration/" />
+  <Folder Name="/orchestration/src/">
+    <Project Path="orchestration/src/Orchestration.Contracts/Orchestration.Contracts.csproj" />
+    <Project Path="orchestration/src/Orchestration.InventoryService/Orchestration.InventoryService.csproj" />
+    <Project Path="orchestration/src/Orchestration.InvoiceService/Orchestration.InvoiceService.csproj" />
+    <Project Path="orchestration/src/Orchestration.NotificationService/Orchestration.NotificationService.csproj" />
+    <Project Path="orchestration/src/Orchestration.Orchestrator/Orchestration.Orchestrator.csproj" />
+    <Project Path="orchestration/src/Orchestration.OrderService/Orchestration.OrderService.csproj" />
+    <Project Path="orchestration/src/Orchestration.PaymentService/Orchestration.PaymentService.csproj" />
+  </Folder>
+  <Folder Name="/orchestration/tests/">
+    <Project Path="orchestration/tests/Orchestration.Tests/Orchestration.Tests.csproj" />
+  </Folder>
+  <Folder Name="/shared/" />
+  <Project Path="shared/SagaPoC.BuildingBlocks/SagaPoC.BuildingBlocks.csproj" />
+</Solution>
