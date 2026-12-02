@@ -17,38 +17,40 @@ public sealed class RabbitMqConnection(IOptions<RabbitMqOptions> options, ILogge
         await _lock.WaitAsync(ct);
         try
         {
-            if (_connection is not null) return _connection;
-
-            var o = options.Value;
-            var factory = new ConnectionFactory
-            {
-                HostName = o.Host,
-                Port = o.Port,
-                UserName = o.User,
-                Password = o.Password,
-                ClientProvidedName = o.ClientName,
-                AutomaticRecoveryEnabled = true,
-                TopologyRecoveryEnabled = true,
-            };
-
-            for (var attempt = 1; ; attempt++)
-            {
-                try
-                {
-                    _connection = await factory.CreateConnectionAsync(ct);
-                    logger.LogInformation("Conectado ao RabbitMQ em {Host}:{Port}", o.Host, o.Port);
-                    return _connection;
-                }
-                catch (Exception ex) when (attempt < 60 && !ct.IsCancellationRequested)
-                {
-                    logger.LogWarning("RabbitMQ indisponível (tentativa {Attempt}): {Error}", attempt, ex.Message);
-                    await Task.Delay(TimeSpan.FromSeconds(2), ct);
-                }
-            }
+            return _connection ??= await ConnectWithRetryAsync(options.Value, ct);
         }
         finally
         {
             _lock.Release();
+        }
+    }
+
+    private async Task<IConnection> ConnectWithRetryAsync(RabbitMqOptions o, CancellationToken ct)
+    {
+        var factory = new ConnectionFactory
+        {
+            HostName = o.Host,
+            Port = o.Port,
+            UserName = o.User,
+            Password = o.Password,
+            ClientProvidedName = o.ClientName,
+            AutomaticRecoveryEnabled = true,
+            TopologyRecoveryEnabled = true,
+        };
+
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                var connection = await factory.CreateConnectionAsync(ct);
+                logger.LogInformation("Conectado ao RabbitMQ em {Host}:{Port}", o.Host, o.Port);
+                return connection;
+            }
+            catch (Exception ex) when (attempt < o.ConnectRetryAttempts && !ct.IsCancellationRequested)
+            {
+                logger.LogWarning("RabbitMQ indisponível (tentativa {Attempt}): {Error}", attempt, ex.Message);
+                await Task.Delay(o.ConnectRetryDelay, ct);
+            }
         }
     }
 

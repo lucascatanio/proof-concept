@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Orchestration.Contracts;
 using Orchestration.Orchestrator.Saga;
 using SagaPoC.BuildingBlocks.Outbox;
 
@@ -11,6 +12,17 @@ public sealed class SagaDbContext(DbContextOptions<SagaDbContext> options) : DbC
     public DbSet<SagaLogEntry> SagaLog => Set<SagaLogEntry>();
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
+
+    /// <summary>
+    /// Registra uma transição da saga: grava os comandos no Outbox e incrementa o token de concorrência.
+    /// Nada é persistido até o <c>SaveChangesAsync</c> do chamador — estado + comandos num único commit.
+    /// </summary>
+    public void RecordTransition(CheckoutSaga saga, IEnumerable<ISagaMessage> commands)
+    {
+        foreach (var command in commands)
+            this.AddToOutbox(Exchanges.Commands, command, saga.Id);
+        saga.Version++;
+    }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
